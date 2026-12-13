@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "matryoshka"
+version = "1.0.0"
+description = "Causal discovery from observational data by a nested EM: abduction (E), intervention (M), prediction (ILP); no training"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pandas>=2.0", "networkx>=3.1", "matplotlib>=3.8"]
+
+[project.optional-dependencies]
+baselines = ["causal-learn>=0.1.3"]
+collection = []   # scmformer (lab 4) + rlcfreq, euler_lab – see README
+test = ["pytest>=7"]
+
+[tool.setuptools]
+packages = ["matryoshka"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::RuntimeWarning", "ignore::UserWarning"]

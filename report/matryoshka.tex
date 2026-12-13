@@ -1,0 +1,359 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\setmainfont{Liberation Serif}
+\setsansfont{Liberation Sans}
+\setmonofont{DejaVu Sans Mono}[Scale=0.85]
+\usepackage{polyglossia}
+\setdefaultlanguage{russian}
+\setotherlanguage{english}
+\usepackage{amsmath,amssymb,amsthm,mathtools,bm}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{graphicx,booktabs,array,caption,xcolor,enumitem}
+\usepackage{tikz}
+\usepackage{adjustbox}
+\usepackage{float}
+\usetikzlibrary{positioning,fit,arrows.meta,backgrounds,calc}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=green!40!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{algorithm,algpseudocode}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=1.4em}
+
+\newtheorem{proposition}{Утверждение}
+
+\DeclareMathOperator{\pa}{pa}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\df}{df}
+\newcommand{\N}{\mathcal{N}}
+
+\input{numbers.tex}
+
+\title{«Матрёшка»: EM внутри EM.\\[2pt]
+\large Восстановление структурной причинной модели по наблюдениям без обучения}
+\author{}
+\date{Вычислительный эксперимент, декабрь 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Предлагается метод восстановления структурной причинной модели (SCM) по выборке наблюдений. Метод \emph{не обучается}: всё
+оценивается по самой выборке, как в обычном EM-алгоритме. Механизм каждой переменной — нелинейная регрессия на родителей,
+шум — смесь гауссиан; экзогенная переменная — компонента смеси и стандартизованный шум. Граф, механизмы и экзогенные
+переменные находятся вложенным EM-алгоритмом («матрёшкой»): внешний E-шаг (\textbf{абдукция}) восстанавливает экзогенные
+переменные и апостериор конфигурации каждой пары переменных, внешний M-шаг (\textbf{интервенция}) двигает граф к моде
+апостериора и переподгоняет механизмы, и внутри \emph{каждого} из них работает внутренний EM для смеси шума.
+\textbf{Предсказание} — целочисленное линейное программирование по апостериору. Все шаги поднимают один штрафованный
+функционал правдоподобия, поэтому процедура сходится за конечное число итераций. На данных Sachs et~al.\ метод лучше всех
+рассмотренных альтернатив (SHD~12 против 13.5 у GES), на 30 тестовых моделях коллекции лабораторной работы~4 — наибольший
+F1 (\FCol).
+\end{abstract}
+
+\section{Цели и задачи исследования}
+\textbf{Цель} — метод восстановления SCM по выборке показаний датчиков, который (а) восстанавливает граф, механизмы и
+экзогенные переменные, (б) не требует обучения на внешней коллекции и (в) превосходит известные методы на реальных данных
+Sachs et~al.~\cite{sachs2005}.
+
+\textbf{Задачи.}
+\begin{enumerate}
+\item Записать единый функционал правдоподобия SCM с нелинейными механизмами и негауссовым шумом.
+\item Построить вложенный EM: абдукция (внешний E-шаг), интервенция (внешний M-шаг), внутренний EM смеси шума; ЦЛП — фаза~3.
+\item Доказать монотонность и конечность процедуры.
+\item Сравнить с альтернативами (табл.~\ref{tab:alt}) на Sachs и на коллекции ЛР~4.
+\item Проверить абдукцию экзогенных переменных на синтетических SCM с известным шумом.
+\end{enumerate}
+
+\section{Альтернативные подходы}
+Базовое исследование для сравнения — Sachs et~al.~\cite{sachs2005} (данные и эталонная сеть) с классическими методами
+поиска структуры PC~\cite{spirtes2000} и GES~\cite{chickering2002}; альтернативы — в табл.~\ref{tab:alt}.
+
+\begin{table}[h]
+\centering\footnotesize
+\caption{Альтернативные подходы, их преимущества и недостатки.}
+\label{tab:alt}
+\begin{tabular}{>{\raggedright}p{2.8cm}>{\raggedright}p{4.0cm}>{\raggedright}p{4.0cm}>{\raggedright\arraybackslash}p{4.0cm}}
+\toprule
+подход & идея & преимущества & недостатки \\ \midrule
+PC~\cite{spirtes2000} & тесты условной независимости, затем правила ориентации & без параметрической модели механизмов; быстрый & только класс эквивалентности (CPDAG); ошибки тестов накапливаются \\
+GES~\cite{chickering2002} & жадный поиск по классам эквивалентности по BIC & состоятельность & линейно-гауссова модель; направления только из v-структур \\
+NOTEARS~\cite{zheng2018} & непрерывная оптимизация с ограничением ацикличности $h(W)=0$ & дифференцируемость, масштабируемость & чувствительность к масштабу переменных; локальные оптимумы; линейность \\
+LiNGAM~\cite{shimizu2006} & ICA: линейная модель с негауссовым шумом & полная идентифицируемость DAG & только линейные механизмы \\
+ANM / RESIT~\cite{hoyer2009,peters2014} & нелинейная регрессия + независимость остатков (HSIC) & идентифицируемость нелинейных моделей & перебор порядков; тесты HSIC дороги и плохо калиброваны \\
+CAM~\cite{buhlmann2014} & аддитивные модели, порядок по правдоподобию, отбор рёбер & нелинейность, правдоподобие & гауссов шум \\
+амортизированный вывод (AVICI~\cite{lorch2022}; петлевой трансформер ЛР~4) & сеть, обученная на коллекции SCM, выдаёт граф & быстрый вывод & нужна коллекция; переносится только на похожие семейства \\
+\textbf{матрёшка (эта работа)} & вложенный EM: абдукция $U$ и апостериор пар, интервенция по графу, внутренний EM смеси шума & без обучения; нелинейность и негауссов шум; монотонность и конечность & локальный максимум; модель аддитивного шума \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Постановка задачи}
+\paragraph{SCM.} Наблюдаемые $X=(X_1,\dots,X_d)$, экзогенные $U=(U_1,\dots,U_d)$, ориентированный ациклический граф $G$:
+\begin{equation}\label{eq:scm}
+X_j=f_j\bigl(X_{\pa(j)}\bigr)+E_j,\qquad E_j\sim\sum_{k=1}^{K}\pi_{jk}\,\N(\mu_{jk},\sigma_{jk}^2),\qquad U_j=(C_j,\varepsilon_j),
+\end{equation}
+$C_j$ — компонента смеси, $\varepsilon_j=(E_j-\mu_{jC_j})/\sigma_{jC_j}$. Предполагаются причинная достаточность (компоненты $U$
+независимы) и аддитивность шума (ANM~\cite{hoyer2009,peters2014}). Смесь гауссиан делает шум негауссовым, а при аддитивном
+негауссовом шуме направление связи различимо по одним наблюдениям. Матрица смежности: $\mathrm{adj}_{ij}=1\Leftrightarrow i\to j$.
+
+\paragraph{Задача.} По выборке наблюдений $\{x_t\}_{t=1}^n$ построить $\hat G$, механизмы $\hat f_j$ и экзогенные $\hat U$.
+Коллекция пар «выборка — граф» из ЛР~4 используется \emph{только для проверки}.
+
+\section{Функционал}
+Механизм $f_j$ для набора родителей $P$ — гребневая регрессия на линейных членах и $D=50$ случайных признаках
+Фурье~\cite{rahimi2007} $\phi(x_P)$ (ядерная регрессия ранга $D$, ядро Гаусса):
+$\hat w=(\Phi^\top\Phi+\lambda I)^{-1}\Phi^\top y$, $\lambda=10^{-2}n$. Её эффективное число степеней свободы известно точно:
+$\df_j(P)=\tr\,\Phi(\Phi^\top\Phi+\lambda I)^{-1}\Phi^\top=\sum_i s_i^2/(s_i^2+\lambda)$ по сингулярным числам $s_i$ матрицы
+$\Phi$. Единый функционал — штрафованное (BIC) лог-правдоподобие:
+\begin{equation}\label{eq:S}
+S(G,\theta)=\sum_{j=1}^d\Bigl[\sum_{t=1}^n\log\sum_k\pi_{jk}\,\N\bigl(x_{tj}-f_j(x_{t,\pa(j)});\mu_{jk},\sigma_{jk}^2\bigr)
+-\tfrac12\bigl(\df_j(\pa(j))+3K-1\bigr)\log n\Bigr].
+\end{equation}
+Цену ребра подбирать не нужно: она равна приросту $\df$, который даёт новый родитель, умноженному на $\tfrac12\log n$. $K=3$.
+
+\section{Схема: матрёшка}
+\begin{figure}[h]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[font=\small, box/.style={draw, rounded corners, align=center, inner sep=4pt, fill=white},
+  inner/.style={draw, rounded corners, align=center, inner sep=3pt, fill=yellow!10, font=\footnotesize}, >={Stealth[length=2.2mm]}]
+\node[align=center] (x) at (0,0) {$\mathbf X$\\ \footnotesize наблюдения};
+\node[box, fill=blue!6, minimum width=5.2cm] (e) at (4.6,0.95) {\textbf{1. Абдукция} — внешний E-шаг\\ $\hat U$; $q(\text{нет},i\to j,j\to i)\propto e^{S}$};
+\node[inner] (ei) at (4.6,-0.25) {внутренний EM смеси шума для каждой конфигурации};
+\node[box, fill=orange!8, minimum width=5.2cm] (m) at (10.6,0.95) {\textbf{2. Интервенция} — внешний M-шаг\\ $G\to$ мода $q$, если $S$ растёт};
+\node[inner] (mi) at (10.6,-0.25) {внутренний EM смеси шума для изменённых узлов};
+\begin{scope}[on background layer]
+\node[draw, dashed, rounded corners, fit=(e)(ei)(m)(mi), inner sep=8pt, label={[font=\footnotesize]above:внешний EM: пока граф меняется}] (em) {};
+\end{scope}
+\draw[->] (e.east) -- node[above, font=\footnotesize]{$q$} (m.west);
+\draw[->] ([yshift=-2mm]mi.south) -- ++(0,-0.45) -| node[pos=0.25, below, font=\footnotesize]{$G,\ \theta$} ([yshift=-2mm]ei.south);
+\node[box, fill=purple!6] (ilp) at (16.2,0.35) {\textbf{3. Предсказание}\\ ЦЛП по $q$\\ $\Rightarrow\hat G$};
+\draw[->] (x) -- (em.west |- x);
+\draw[->] (em.east |- ilp) -- (ilp);
+\end{tikzpicture}
+\end{adjustbox}
+\caption{Матрёшка: внешний EM по графу, внутри обоих его шагов — EM смеси шума; фаза~3 — фиксированный решатель.}
+\label{fig:scheme}
+\end{figure}
+
+Названия фаз повторяют шаги контрфактического вывода Pearl~\cite{pearl2009}: абдукция — по свидетельству восстановить $U$;
+интервенция — изменить модель; предсказание — вывести следствие. Здесь «интервенция» — вмешательство в саму модель: смена
+конфигурации пары меняет механизмы двух узлов.
+
+\section{Внутренний EM: шум и экзогенные переменные}
+Для узла $j$ и набора родителей $P$: $\hat f_j$ — гребневая регрессия, остаток $e_t=x_{tj}-\hat f_j(x_{t,P})$; смесь
+гауссиан по остатку подгоняется EM-алгоритмом~\cite{dempster1977}:
+\begin{align*}
+\text{E:}\quad & r_{tk}=\frac{\pi_k\N(e_t;\mu_k,\sigma_k^2)}{\sum_l\pi_l\N(e_t;\mu_l,\sigma_l^2)} &&\text{(апостериор компоненты $C_j$ строки $t$),}\\
+\text{M:}\quad & \pi_k=\tfrac1n\textstyle\sum_t r_{tk},\quad \mu_k=\frac{\sum_t r_{tk}e_t}{\sum_t r_{tk}},\quad \sigma_k^2=\frac{\sum_t r_{tk}(e_t-\mu_k)^2}{\sum_t r_{tk}}.
+\end{align*}
+Начало — квантили остатка; $\sigma_k\ge10^{-3}\,\mathrm{sd}(e)$ (без вырождения). Восстановленная экзогенная переменная —
+$\hat U_{tj}=(r_{t\cdot},\ \hat\varepsilon_t)$: апостериор компоненты и стандартизованный шум. Абдукция шума здесь точная:
+$\hat e=x-\hat f(x_{\pa})$ не требует отдельного кодировщика.
+
+\section{Фаза 1 — абдукция: внешний E-шаг}
+Для текущих $G,\theta$: (а) экзогенные переменные всех узлов (внутренний E-шаг); (б) для каждой пары $\{i,j\}$ — апостериор трёх
+конфигураций при остальном графе:
+\begin{equation}\label{eq:q}
+q(c)\propto\exp\bigl(S_i(c)+S_j(c)\bigr),\qquad c\in\{\text{нет},\ i\to j,\ j\to i\},
+\end{equation}
+где $S_v(c)$ — слагаемое~\eqref{eq:S} узла $v$ при родителях, которые даёт $c$; конфигурация, замыкающая цикл, получает $-\infty$.
+Это лапласово (BIC) приближение апостериора графа~\cite{chickering2002} при равномерном априоре; $q(z_{ij})=q(i\to j)+q(j\to i)$ —
+вероятность связи, $q(o_{ij})=q(i\to j)/q(z_{ij})$ — вероятность направления. Каждая конфигурация требует подогнать механизмы
+узлов $i,j$ — \emph{внутренний EM внутри внешнего E-шага}; подгонки кэшируются по паре (узел, родители).
+
+Абдукция отвечает на вопрос «где модель неверна»: если восстановленная $\hat U_j$ ещё зависит от $X_i$, то добавление
+$i\to j$ повышает $S_j$, и $q$ это показывает.
+
+\section{Фаза 2 — интервенция: внешний M-шаг}
+Пары просматриваются по убыванию выигрыша лучшей конфигурации; для пары конфигурация пересчитывается при \emph{текущем}
+графе и меняется на лучшую, только если $S$ растёт и граф остаётся ациклическим. Механизмы изменённых узлов переподгоняются —
+\emph{внутренний EM внутри внешнего M-шага}.
+
+\begin{algorithm}[h]
+\caption{Матрёшка: внешний EM (фазы 1–2) и фаза 3}
+\begin{algorithmic}[1]
+\State $G\gets\varnothing$; стандартизация столбцов
+\State $(\hat U,q)\gets$ \Call{Абдукция}{$G$} \Comment{внешний E; внутренние EM смеси}
+\Repeat
+  \State $G\gets$ \Call{Интервенция}{$G,q$} \Comment{внешний M: ходы, повышающие $S$; внутренние EM}
+  \State $(\hat U,q)\gets$ \Call{Абдукция}{$G$}
+\Until{ни одного хода}
+\State $\hat G\gets$ ЦЛП$\bigl(q(z),q(o)\bigr)$ \Comment{фаза 3}
+\end{algorithmic}
+\end{algorithm}
+
+\section{Фаза 3 — предсказание: ЦЛП}
+Переменные $x_{ij}\in\{0,1\}$; при $P(i\to j)=q(z_{ij})q(o_{ij})$
+\[
+\max\ \sum_{i\ne j}x_{ij}\log\frac{q(z_{ij})q(o_{ij})}{1-q(z_{ij})}\quad\text{при}\quad x_{ij}+x_{ji}\le1,\qquad
+\sum_{(i\to j)\in C}x_{ij}\le|C|-1\ \ \forall\ \text{цикла }C,
+\]
+ограничения на циклы добавляются лениво (как в GOBNILP~\cite{cussens2011}, решатель HiGHS); результат — наиболее вероятный DAG.
+
+\section{Сходимость}\label{sec:conv}
+\begin{proposition}\label{prop:conv}
+(а) Внутренний EM не уменьшает правдоподобие смеси. (б) Внешний M-шаг не уменьшает $S$. (в) $S$ ограничен сверху.
+(г) Внешний EM останавливается за конечное число итераций в графе, который нельзя улучшить сменой конфигурации одной пары
+(локальный максимум $S$).
+\end{proposition}
+\begin{proof}
+(а) — классическое свойство EM~\cite{dempster1977,wu1983}. (б) Ход принимается, только если $S$ растёт; механизмы прочих узлов
+не меняются, а для изменённых узлов значение берётся после внутреннего EM. (в) $\sigma_{jk}\ge\sigma_{\min}>0$, поэтому каждое
+слагаемое $\log\sum_k\pi_k\N(\cdot)\le-\log\sigma_{\min}-\tfrac12\log2\pi$, штраф неотрицателен. (г) Каждая итерация с ходами
+строго увеличивает $S$, значение $S$ определяется графом (механизмы — детерминированная функция графа и данных), DAG на $d$
+вершинах конечное число, повтор графа невозможен; останов — когда ходов нет.
+\end{proof}
+Оговорка: при фиксированных родителях $\hat f_j$ — гребневая регрессия, а не оптимум правдоподобия смеси (профильная
+оценка); утверждение относится к функционалу с этой $\hat f_j$. Максимум локальный. На коллекции внешний EM остановился сам на
+\StopCol{} из 30 моделей (в среднем за \OuterCol{} итерации; одна дошла до предела в 10), на Sachs — за 2 итерации.
+
+\section{Вычислительный эксперимент}\label{sec:exp}
+\paragraph{Данные} (табл.~\ref{tab:data}). Sachs et~al.~\cite{sachs2005}: 11 фосфобелков в T-клетках человека, 853 клетки при
+стимуляции anti-CD3/CD28 без ингибиторов — наблюдения; интенсивности записаны с 3 значащими цифрами, значения возвращаются в
+интервал округления (равномерно) и логарифмируются. Эталон — DAG из 17 дуг (рис.~3 статьи, в форме bnlearn~\cite{scutari2010}),
+для проверки — консенсусный граф из 18 рёбер (CausalDiscoveryToolbox~\cite{kalainathan2020}, содержит цикл). Коллекция ЛР~4:
+30 тестовых моделей по 400 строк (до 12 переменных, до двух столбцов скрыто).
+
+\begin{table}[h]
+\centering\footnotesize
+\caption{Экспериментальные данные: семейства выборок и порождающие уравнения (ЛР~1--4 и биологоподобное семейство).}
+\label{tab:data}
+\begin{tabular}{>{\raggedright}p{2.3cm}>{\raggedright}p{8.6cm}>{\raggedright\arraybackslash}p{4.4cm}}
+\toprule
+семейство & уравнения & источник \\ \midrule
+RLC-цепь & $v=v_R+v_L+v_C$, $v_R=Ri$, $v_L=L\,\dot\imath$, $v_C=q/C$, $i=\dot q$; $f_0\sim\log U(1,20)$ кГц & ЛР 1--3 (\texttt{rlcfreq}) \\
+уравнения Эйлера & ячейки задачи Римана: $u=m_x/\rho$, $v=m_y/\rho$, $K=\tfrac12\rho(u^2+v^2)$, $p=(\gamma-1)(E-K)$, $F^E_x=(E+p)u$ & ЛР 1--3 (\texttt{euler\_lab}) \\
+случайные SCM & DAG 4--12 узлов, $\le3$ родителей, смесь линейных и нелинейных механизмов, единичная дисперсия & ЛР 4 \\
+Максвелл, Селлмейер & $L\ddot q+R\dot q+Sq=e(t)$ для двух контуров со связями; $n^2-1=\sum_k B_k\lambda^2/(\lambda^2-C_k)$ & ЛР команды \\
+Йео & $P(\lambda)=2(\lambda-\lambda^{-2})\sum_{k\le3}kC_{k0}(I_1-3)^{k-1}$ & ЛР команды \\
+волны, диффузия & $u_{tt}=c(x)^2\Delta u+f$; $u_t=D\Delta u+ku-k_3u^3+q$ & ЛР команды \\
+акустика & $p_{tt}=K\,\partial_i(\rho^{-1}\partial_ip)\,[-\gamma p_t\,|\,-\beta p]$ & ЛР команды \\
+Бюргерс & $u_t=-\theta_A(uu_x+vu_y)+\theta_V\nu\Delta u-\theta_Du$ (7 наборов ветвей) & ЛР команды \\
+Навье–Стокс & $u_t=-\beta(uu_x+vu_y)-p_x/\rho+\nu\Delta u$; след за цилиндром, $Re=100$ & ЛР команды \\
+четверть автомобиля & $m_s\ddot z_s=-k_s(z_s-z_u)-c_s(\dot z_s-\dot z_u)$, $m_u\ddot z_u=k_s(\cdot)+c_s(\cdot)-k_t(z_u-r)-c_t(\dot z_u-\dot r)$ & ЛР команды \\
+\texttt{bio} & $x_j=\bigl(b_j+s_j\sum_{i\in\pa(j)}h_{ij}(x_i)\bigr)e^{\sigma_j\varepsilon_j}$, $h=\frac{x^h}{K^h+x^h}$ или $\frac{K^h}{K^h+x^h}$, $\varepsilon$ — Лаплас, Гумбель, Стьюдент; порог детекции; $\log x$ & эта работа \\
+синтетика с известным шумом & $X_j=\sum_{i\in\pa(j)}a_{ij}h_{ij}(X_i)+s_jE_j$, $h\in\{\tanh,\sin,x^2,\mathrm{softplus}\}$, $E_j$ — равномерный, Лаплас, Стьюдент & эта работа \\
+Sachs & 11 фосфобелков, 853 клетки (стимуляция anti-CD3/CD28) & \cite{sachs2005} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Модели для сравнения} (табл.~\ref{tab:alt}): PC (тест Фишера, $\alpha=0.01$), GES (BIC) — causal-learn;
+линейный NOTEARS (порог 0.3); петлевой трансформер ЛР~4 — амортизированный метод, обученный на семействах коллекции (кроме
+\texttt{bio}); случайный DAG с истинным числом рёбер. Матрёшка не настраивалась ни на коллекции, ни на Sachs: параметры
+($D=50$, $\lambda=10^{-2}n$, $K=3$) заданы заранее, цена ребра следует из~\eqref{eq:S}.
+
+\paragraph{Критерии сравнения.} Для графа $\hat G$ и эталона $G^*$: SHD — число добавлений, удалений и разворотов дуг,
+переводящих $\hat G$ в $G^*$; точность, полнота и F1 направленных дуг; F1 скелета (без направлений); доля верных направлений
+на истинных рёбрах. Для методов, возвращающих CPDAG (PC, GES), неориентированное ребро на месте истинного даёт $\tfrac12$
+верной дуги и $\tfrac12$ к SHD. Для абдукции — ранговая корреляция $|\rho_s|(\hat e_j,E_j)$ восстановленного остатка с
+истинным шумом.
+
+\paragraph{Экспериментальная система.} Каждый метод получает только матрицу $X$ — без графа и без числа рёбер; все методы
+видят одни и те же выборки; на коллекции — средние по 30 моделям. Код — пакет \texttt{matryoshka} (\texttt{em.py} — метод),
+15 модульных тестов, скрипты \texttt{scripts/\allowbreak evaluate.py} и \texttt{scripts/\allowbreak baselines.py}.
+
+\subsection{Sachs}
+\begin{table}[h]
+\centering\small
+\caption{Sachs, 853 наблюдения; эталон — DAG из 17 дуг (SHD пустого графа — 17).}
+\label{tab:sachs}
+\begin{adjustbox}{max width=\linewidth}\input{tab_sachs.tex}\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Sachs, 853 наблюдения; эталон — консенсусный граф из 18 рёбер (SHD пустого графа — 18).}
+\label{tab:sachs18}
+\begin{adjustbox}{max width=\linewidth}\input{tab_sachs18.tex}\end{adjustbox}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{../figures/sachs_em.png}
+\caption{Sachs: функционал $S$ (на строку) по внешним итерациям и граф после каждого M-шага; на второй итерации ходов нет —
+останов. Зелёные — верные дуги, оранжевые — перевёрнутые, красные — лишние, серые пунктирные — пропущенные.}
+\label{fig:em}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{../figures/sachs_graphs.png}
+\caption{Sachs: эталон, матрёшка и два лучших из альтернативных методов (GES, NOTEARS).}
+\label{fig:sachs}
+\end{figure}
+
+На Sachs матрёшка лучше всех альтернатив по обоим эталонам (табл.~\ref{tab:sachs}, \ref{tab:sachs18}): SHD~12 против 13.5 у
+GES и 14--15 у остальных, F1 0.44 против 0.17--0.29. Точность та же, что у лучших методов (0.60), а полнота вдвое выше: из 10
+найденных рёбер 6 верны, 3 перевёрнуты, лишнее одно. Найдены блок plcg--PIP2--PIP3 и связи PKC $\to$ p38, pjnk и PKA $\to$
+p44/42, akt; пропущен в основном каскад Raf $\to$ Mek $\to$ Erk (рис.~\ref{fig:sachs}). GES и NOTEARS осторожнее (5--7 рёбер) и
+почти не ориентируют: часть рёбер GES неориентирована, NOTEARS линеен. Апостериор E-шага на Sachs почти бинарен: при 853
+строках BIC-апостериор концентрируется на моде, и ЦЛП выбирает те же дуги, что и последний M-шаг.
+
+\subsection{Коллекция ЛР 4}
+\begin{table}[h]
+\centering\small
+\caption{Коллекция: 30 тестовых моделей, средние значения.}
+\label{tab:col}
+\begin{adjustbox}{max width=\linewidth}\input{tab_collection.tex}\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Коллекция по группам семейств. Петлевой трансформер обучен на семействах ЛР~4 и не видел \texttt{bio}.}
+\label{tab:family}
+\begin{adjustbox}{max width=\linewidth}\input{tab_family.tex}\end{adjustbox}
+\end{table}
+
+По F1 матрёшка лучше всех (\FCol), включая петлевой трансформер, обученный на этих семействах (0.46); доля верных
+направлений на истинных рёбрах — \OrCol. По SHD (\ShdCol) она уступает петлевому трансформеру и PC: на почти детерминированных
+физических семействах модель аддитивного шума нарушена, и метод ставит лишние рёбра (в среднем \EdgesCol{} рёбер на модель,
+табл.~\ref{tab:family}). На биологоподобном семействе, ближайшем к Sachs, матрёшка лучше всех: F1~0.78 при SHD~4.
+
+\subsection{Абдукция экзогенных переменных}
+На 8 синтетических SCM с известным негауссовым шумом (6 узлов, 800 строк) матрёшка восстанавливает граф без ошибок
+(F1~\FSyn), а экзогенные переменные — с ранговой корреляцией \RhoPa{} (узлы с родителями) и \RhoRoot{} (корни): при верных
+родителях остаток $\hat e_j=x_j-\hat f_j(x_{\pa(j)})$ совпадает с шумом с точностью до монотонного преобразования.
+
+\section{Результаты и выводы}
+\begin{enumerate}
+\item Матрёшка — вложенный EM: абдукция (внешний E-шаг) и интервенция (внешний M-шаг), каждая со своим внутренним EM смеси
+шума, и ЦЛП как фаза~3. Все шаги поднимают один функционал~\eqref{eq:S}; процедура монотонна и конечна
+(утверждение~\ref{prop:conv}), на практике останавливается за 2--5 итераций.
+\item Метод не обучается и не настраивается: цена ребра следует из точного числа степеней свободы механизма.
+\item На Sachs — лучший из рассмотренных методов: SHD~12, F1~0.44 (GES: 13.5 и 0.29; PC, NOTEARS, петлевой трансформер:
+SHD 14--15).
+\item На коллекции ЛР~4 — наибольший F1 (\FCol), на биологоподобном семействе — лучший и по SHD; слабое место — лишние рёбра
+на почти детерминированных физических системах, где модель аддитивного шума не выполняется.
+\item Экзогенные переменные восстанавливаются почти точно ($|\rho_s|\ge\RhoPa$), когда граф найден верно.
+\end{enumerate}
+Дальнейшая работа: штраф, учитывающий неполноту модели (отбор рёбер по отложенным строкам вместо BIC), и механизмы с
+обратной связью.
+
+\clearpage
+\section*{Graphical highlights}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{../figures/highlight.png}
+\caption{Матрёшка без обучения: рост функционала $S$ по внешним итерациям EM (абдукция $\leftrightarrow$ интервенция);
+граф Sachs (SHD~12); SHD всех методов на Sachs — матрёшка лучшая; F1 на 30 тестовых моделях коллекции — матрёшка лучшая.}
+\end{figure}
+
+\begin{thebibliography}{99}\small
+\bibitem{sachs2005} K.~Sachs, O.~Perez, D.~Pe'er, D.~A.~Lauffenburger, G.~P.~Nolan. Causal protein-signaling networks derived from multiparameter single-cell data. \emph{Science} 308(5721):523--529, 2005.
+\bibitem{spirtes2000} P.~Spirtes, C.~Glymour, R.~Scheines. \emph{Causation, Prediction, and Search}, 2nd ed. MIT Press, 2000.
+\bibitem{chickering2002} D.~M.~Chickering. Optimal structure identification with greedy search. \emph{JMLR} 3:507--554, 2002.
+\bibitem{zheng2018} X.~Zheng, B.~Aragam, P.~Ravikumar, E.~P.~Xing. DAGs with NO TEARS: continuous optimization for structure learning. \emph{NeurIPS}, 2018.
+\bibitem{shimizu2006} S.~Shimizu, P.~O.~Hoyer, A.~Hyvärinen, A.~Kerminen. A linear non-Gaussian acyclic model for causal discovery. \emph{JMLR} 7:2003--2030, 2006.
+\bibitem{hoyer2009} P.~O.~Hoyer, D.~Janzing, J.~Mooij, J.~Peters, B.~Schölkopf. Nonlinear causal discovery with additive noise models. \emph{NeurIPS}, 2009.
+\bibitem{peters2014} J.~Peters, J.~M.~Mooij, D.~Janzing, B.~Schölkopf. Causal discovery with continuous additive noise models. \emph{JMLR} 15:2009--2053, 2014.
+\bibitem{buhlmann2014} P.~Bühlmann, J.~Peters, J.~Ernest. CAM: causal additive models, high-dimensional order search and penalized regression. \emph{Ann. Statist.} 42(6):2526--2556, 2014.
+\bibitem{lorch2022} L.~Lorch, S.~Sussex, J.~Rothfuss, A.~Krause, B.~Schölkopf. Amortized inference for causal structure learning. \emph{NeurIPS}, 2022.
+\bibitem{pearl2009} J.~Pearl. \emph{Causality: Models, Reasoning, and Inference}, 2nd ed. Cambridge Univ. Press, 2009.
+\bibitem{dempster1977} A.~P.~Dempster, N.~M.~Laird, D.~B.~Rubin. Maximum likelihood from incomplete data via the EM algorithm. \emph{JRSS B} 39(1):1--38, 1977.
+\bibitem{wu1983} C.~F.~J.~Wu. On the convergence properties of the EM algorithm. \emph{Ann. Statist.} 11(1):95--103, 1983.
+\bibitem{rahimi2007} A.~Rahimi, B.~Recht. Random features for large-scale kernel machines. \emph{NeurIPS}, 2007.
+\bibitem{cussens2011} J.~Cussens. Bayesian network learning with cutting planes. \emph{UAI}, 2011.
+\bibitem{scutari2010} M.~Scutari. Learning Bayesian networks with the bnlearn R package. \emph{J. Stat. Softw.} 35(3), 2010.
+\bibitem{kalainathan2020} D.~Kalainathan, O.~Goudet, R.~Dutta. Causal Discovery Toolbox: uncovering causal relationships in Python. \emph{JMLR} 21(37):1--5, 2020.
+\end{thebibliography}
+\end{document}
